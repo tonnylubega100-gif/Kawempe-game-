@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<style>
+html,body{margin:0;height:100%;background:#111;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;font-family:sans-serif}
+canvas{display:block;width:100%;height:100%}
+.b{position:fixed;width:84px;height:84px;border-radius:50%;border:3px solid #fff8;background:#0006;color:#fff;font-size:26px;font-weight:bold;display:flex;align-items:center;justify-content:center}
+#bA{right:24px;bottom:120px}#bB{right:128px;bottom:28px}
+#bP{right:14px;top:10px;width:52px;height:52px;font-size:20px}
+#box{position:fixed;left:4%;right:4%;bottom:10px;background:#000d;color:#fff;border:2px solid #e8b84a;border-radius:12px;padding:12px;display:none;font-size:18px;line-height:1.35}
+#box b{color:#e8b84a}
+#box button{display:block;width:100%;margin-top:8px;padding:12px;font-size:17px;border-radius:10px;border:1px solid #e8b84a;background:#222;color:#fff}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="b" id="bA">A</div><div class="b" id="bB">B</div><div class="b" id="bP">II</div>
+<div id="box"></div>
+<script>
+var cv = document.getElementById('c'), g = cv.getContext('2d');
+var W = 3000, H = 2200, VW = 800, VH = 400, scale = 1;
+function resize() { cv.width = window.innerWidth; cv.height = window.innerHeight; scale = cv.height / 420; VW = cv.width / scale; VH = 420; }
+window.onresize = resize; resize();
+
+/* ---------- random helper ---------- */
+var seed = 7;
+function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+
+/* ---------- map ---------- */
+var ROADX = [400, 1000, 1600, 2200, 2800], ROADY = [300, 800, 1300, 1800], RW = 110;
+var buildings = [], stalls = [], channel = [], roads = [];
+ROADX.forEach(function (x) { roads.push([x - RW / 2, 0, RW, H]); });
+ROADY.forEach(function (y) { roads.push([0, y - RW / 2, W, RW]); });
+function onRoad(x, y) { return roads.some(function (r) { return x > r[0] && x < r[0] + r[2] && y > r[1] && y < r[1] + r[3]; }); }
+var xs = [0].concat(ROADX).concat([W]), ys = [0].concat(ROADY).concat([H]);
+for (var i = 0; i < xs.length - 1; i++) for (var j = 0; j < ys.length - 1; j++) {
+  var x0 = (i === 0 ? 0 : xs[i] + RW / 2) + 18, x1 = (i === xs.length - 2 ? W : xs[i + 1] - RW / 2) - 18;
+  var y0 = (j === 0 ? 0 : ys[j] + RW / 2) + 18, y1 = (j === ys.length - 2 ? H : ys[j + 1] - RW / 2) - 18;
+  var market = (i === 2 && j === 2);
+  if (market) { for (var s = 0; s < 22; s++) stalls.push([x0 + 30 + (s % 6) * 85, y0 + 40 + Math.floor(s / 6) * 90, 52, 34, ['#c0392b', '#e1a32d', '#2e8b57', '#2c6fbb'][s % 4]]); continue; }
+  var cols = 2 + Math.floor(rnd() * 2), rows = 2;
+  var bw = (x1 - x0) / cols, bh = (y1 - y0) / rows;
+  for (var a = 0; a < cols; a++) for (var b = 0; b < rows; b++) {
+    if (rnd() < 0.12) continue;
+    buildings.push([x0 + a * bw + 6, y0 + b * bh + 6, bw - 12, bh - 12, ['#8a6d4b', '#7d8a96', '#9a5b45', '#6f7f5a', '#a38b5e'][Math.floor(rnd() * 5)]]);
+  }
+}
+// drainage channel (the player can cross it, police cannot)
+channel.push([0, 1040, W, 36]);
+buildings = buildings.filter(function (b) { return !(b[1] < 1076 && b[1] + b[3] > 1040); });
+var PLACES = {
+  home: {x: 700, y: 560, name: 'HOME'}, clinic: {x: 330, y: 560, name: 'CLINIC'}, market: {x: 1300, y: 1000, name: 'BWAISE MARKET'},
+  stage: {x: 2200, y: 560, name: 'TAXI STAGE'}, kalerwe: {x: 400, y: 1300, name: 'KALERWE'}, drop: {x: 2800, y: 1800, name: 'DROP-OFF'},
+  office: {x: 1600, y: 1800, name: 'LENDING OFFICE'}, corner: {x: 2200, y: 1300, name: 'THE CORNER'}, court: {x: 1000, y: 300, name: 'COURT'}
+};
+
+/* ---------- state ---------- */
+var P, police = [], rivals = [], walkers = [], bullets = [], bodas = [], particles = [];
+var heat = 0, quiet = 0, cash = 0, hp = 100, mission = 0, step = 0, timer = 0, paused = false, ended = false;
+var score = {brother: 0, kingpin: 0, ghost: 0}, hasGun = false, flash = 0, toast = '', toastT = 0;
+var keys = {}, joy = {on: false, id: -1, bx: 0, by: 0, dx: 0, dy: 0}, press = {A: false, B: false}, pendingA = false;
+var dlg = null, dlgI = 0;
+
+function reset(full) {
+  P = {x: PLACES.home.x, y: PLACES.home.y + 60, r: 11, dir: 0, veh: null, cool: 0, hit: 0};
+  hp = 100; heat = 0; police = []; rivals = []; bullets = [];
+  bodas = [{x: 760, y: 590, a: 0}, {x: 440, y: 1330, a: 0}, {x: 2240, y: 590, a: 0}, {x: 1640, y: 1830, a: 0}];
+  walkers = [];
+  for (var i = 0; i < 26; i++) walkers.push({x: rnd() * W, y: ROADY[Math.floor(rnd() * 4)] + (rnd() - 0.5) * 60, vx: (rnd() < 0.5 ? -1 : 1) * 0.4, c: ['#d9b38c', '#8d5a3b', '#5b3a29'][i % 3]});
+}
+function save() { try { localStorage.setItem('kawempe', JSON.stringify({mission: mission, cash: cash, score: score, gun: hasGun})); } catch (e) {} }
+function loadSave() { try { var s = JSON.parse(localStorage.getItem('kawempe')); if (s) { mission = s.mission; cash = s.cash; score = s.score; hasGun = s.gun; } } catch (e) {} }
+
+/* ---------- collision ---------- */
+function blocked(x, y, r, police) {
+  if (x < r || y < r || x > W - r || y > H - r) return true;
+  for (var i = 0; i < buildings.length; i++) { var b = buildings[i]; if (x + r > b[0] && x - r < b[0] + b[2] && y + r > b[1] && y - r < b[1] + b[3]) return true; }
+  for (i = 0; i < stalls.length; i++) { var s = stalls[i]; if (x + r > s[0] && x - r < s[0] + s[2] && y + r > s[1] && y - r < s[1] + s[3]) return true; }
+  if (police) for (i = 0; i < channel.length; i++) { var c = channel[i]; if (x + r > c[0] && x - r < c[0] + c[2] && y + r > c[1] && y - r < c[1] + c[3]) return true; }
+  return false;
+}
+function move(o, dx, dy, pol) { if (!blocked(o.x + dx, o.y, o.r, pol)) o.x += dx; if (!blocked(o.x, o.y + dy, o.r, pol)) o.y += dy; }
+function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+function say(t) { toast = t; toastT = 160; }
+
+/* ---------- dialogue ---------- */
+function talk(lines, done) { dlg = {lines: lines, done: done}; dlgI = 0; showLine(); }
+function showLine() {
+  var box = document.getElementById('box'), l = dlg.lines[dlgI];
+  var h = '<b>' + l[0] + ':</b> ' + l[1];
+  if (l[2]) l[2].forEach(function (c, i) { h += '<button onclick="choose(' + i + ')">' + c[0] + '</button>'; });
+  else h += '<div style="text-align:right;color:#aaa;font-size:14px">tap to continue</div>';
+  box.innerHTML = h; box.style.display = 'block';
+}
+function choose(i) { var c = dlg.lines[dlgI][2][i]; if (c[1]) c[1](); nextLine(); }
+function nextLine() {
+  dlgI++;
+  if (dlgI >= dlg.lines.length) { document.getElementById('box').style.display = 'none'; var d = dlg.done; dlg = null; if (d) d(); }
+  else showLine();
+}
+document.getElementById('box').addEventListener('click', function (e) { if (dlg && !dlg.lines[dlgI][2] && e.target.tagName !== 'BUTTON') nextLine(); });
+
+/* ---------- missions ---------- */
+function at(p, r) { return dist(P, p) < (r || 60); }
+function spawnRivals(n) { for (var i = 0; i < n; i++) rivals.push({x: PLACES.corner.x + (i - 2) * 60, y: PLACES.corner.y - 260 - (i % 2) * 40, r: 11, hp: 3, cool: 0}); }
+function addHeat(n) { heat = Math.min(3, Math.max(heat, n)); quiet = 0; }
+var MISSIONS = [
+  {name: 'Morning in Kawempe', start: function () {
+    talk([['', 'Kawempe North, 2022. The city is just waking up. Lubega is 19, and the rent is late again.'],
+      ['Margaret', 'Lubega! Take this matoke to my stall in Bwaise market before the sun gets high.'],
+      ['Lubega', 'Yes, Mama. I am going.']], function () { step = 1; });
+  }, target: function () { return step === 1 ? PLACES.market : null; }, text: function () { return 'Walk to Bwaise market'; },
+    update: function () { if (step === 1 && at(PLACES.market)) { step = 2; talk([['Vendor', 'Your mother is lucky to have a son like you. Here, take 5,000 for helping.']], function () { cash += 5000; nextMission(); }); } }},
+  {name: 'Steven\'s Offer', start: function () { step = 1; say('Go to the taxi stage'); }, target: function () { return step === 1 ? PLACES.stage : step === 2 ? PLACES.kalerwe : step === 3 ? PLACES.drop : null; },
+    text: function () { return step === 1 ? 'Meet Steven at the taxi stage' : step === 2 ? 'Pick up the package in Kalerwe' : 'Deliver it fast: ' + Math.max(0, Math.ceil(timer / 60)) + 's'; },
+    update: function () {
+      if (step === 1 && at(PLACES.stage)) { step = 9; talk([['Steven', 'Lubega! Market pennies will not feed you. I have work. Easy work. Pick up a package in Kalerwe and bring it to the drop-off.'],
+        ['Steven', 'Take a boda. You have 80 seconds. Do not ask what is inside.'], ['Lubega', 'Fine. Just this once.']], function () { step = 2; }); }
+      if (step === 2 && at(PLACES.kalerwe)) { step = 3; timer = 80 * 60; say('Go! Use a boda (press A near it)'); }
+      if (step === 3) { timer--; if (timer <= 0) { say('Too slow. Try again.'); step = 2; } else if (at(PLACES.drop)) { cash += 8000; step = 9; talk([['Contact', 'Good. Tell Steven you are one of us now.']], nextMission); } }
+    }},
+  {name: 'The Lending Office', start: function () { step = 1; }, target: function () { return step === 1 ? PLACES.office : step === 2 ? PLACES.home : null; },
+    text: function () { return step === 1 ? 'Break into the lending office' : 'Lose the police, then get home (heat: ' + heat + ')'; },
+    update: function () {
+      if (step === 1 && at(PLACES.office, 50)) { step = 9; talk([['Steven', 'The owner robs half of Bwaise with his interest rates. Grab the box. Quick.'], ['', 'The alarm screams. Police are coming.']],
+        function () { cash += 15000; addHeat(2); score.kingpin++; step = 2; say('Use the drainage channel: police cannot cross it'); }); }
+      if (step === 2 && heat === 0 && at(PLACES.home, 70)) { talk([['Steven', 'You were born for this, brother. Next: the corner. Take this.']], function () { hasGun = true; say('Pistol gained: B to shoot'); nextMission(); }); step = 9; }
+    }},
+  {name: 'Turf', start: function () { step = 1; }, target: function () { return step === 1 ? PLACES.corner : null; }, text: function () { return step === 1 ? 'Go to the corner' : 'Beat the rival cell: ' + rivals.length + ' left'; },
+    update: function () {
+      if (step === 1 && at(PLACES.corner, 120)) { step = 2; spawnRivals(5); say('A rival cell attacks! B to fight'); }
+      if (step === 2 && rivals.length === 0) { step = 9; cash += 10000; score.kingpin++; talk([['Steven', 'The corner is ours. Kawempe is learning your name.']], nextMission); }
+    }},
+  {name: 'Milly\'s Clinic', start: function () { step = 1; }, target: function () { return step === 1 ? PLACES.clinic : null; }, text: function () { return 'Visit Milly at the clinic'; },
+    update: function () {
+      if (step === 1 && at(PLACES.clinic, 60)) { step = 9;
+        talk([['Milly', 'I smelled smoke on you. Lubega, I am a nurse. I know what this money costs people.'],
+          ['Milly', 'The clinic needs 10,000 for medicine. Will you help, or will you keep it?', [['Give 10,000 to the clinic', function () { cash = Math.max(0, cash - 10000); score.brother += 2; }], ['Keep the money', function () { score.kingpin++; score.ghost++; }]]]], nextMission); }
+    }},
+  {name: 'Detective Robert', start: function () { step = 1; addHeat(1); }, target: function () { return step === 1 ? PLACES.court : null; }, text: function () { return 'Go to the court: Robert is waiting'; },
+    update: function () {
+      if (step === 1 && at(PLACES.court, 70)) { step = 9;
+        talk([['Robert', 'Lubega of Kawempe. I have watched you for months. Your sister saves lives. You... do the opposite.'],
+          ['Robert', 'Today you decide who you are.', [['Fight for the streets', function () { score.kingpin += 3; }], ['Disappear from Kampala', function () { score.ghost += 3; }], ['Walk away to my family', function () { score.brother += 3; }]]]], finish); }
+    }}
+];
+function nextMission() { mission++; save(); say('Mission complete!'); if (mission < MISSIONS.length) setTimeout(startMission, 1200); }
+function startMission() { step = 0; MISSIONS[mission].start(); }
+function finish() {
+  ended = true; save();
+  var s = score, t = 'THE BROTHER', d = 'Lubega puts the street down and goes home. Margaret cries. Milly holds the door open.';
+  if (s.kingpin >= s.brother && s.kingpin >= s.ghost) { t = 'THE KINGPIN'; d = 'Lubega takes the throne of Kawempe. The crown is heavy, and the city watches him with hungry eyes.'; }
+  else if (s.ghost > s.brother) { t = 'THE GHOST'; d = 'Lubega vanishes before sunrise. Some say Mombasa, some say Juba. Kawempe keeps his name quiet.'; }
+  document.getElementById('box').innerHTML = '<b>ENDING: ' + t + '</b><br>' + d + '<button onclick="again()">Play again</button>'; document.getElementById('box').style.display = 'block';
+}
+function again() { mission = 0; cash = 0; score = {brother: 0, kingpin: 0, ghost: 0}; hasGun = false; ended = false; save(); document.getElementById('box').style.display = 'none'; reset(); startMission(); }
+
+/* ---------- input ---------- */
+window.addEventListener('keydown', function (e) { keys[e.key.toLowerCase()] = true; if (e.key.toLowerCase() === 'e') pendingA = true; if (e.key === ' ') press.B = true; });
+window.addEventListener('keyup', function (e) { keys[e.key.toLowerCase()] = false; if (e.key === ' ') press.B = false; });
+cv.addEventListener('touchstart', function (e) { e.preventDefault(); for (var i = 0; i < e.changedTouches.length; i++) { var t = e.changedTouches[i]; if (t.clientX < window.innerWidth * 0.5 && !joy.on) { joy.on = true; joy.id = t.identifier; joy.bx = t.clientX; joy.by = t.clientY; joy.dx = joy.dy = 0; } } }, {passive: false});
+cv.addEventListener('touchmove', function (e) { e.preventDefault(); for (var i = 0; i < e.changedTouches.length; i++) { var t = e.changedTouches[i]; if (t.identifier === joy.id) { var dx = t.clientX - joy.bx, dy = t.clientY - joy.by, d = Math.hypot(dx, dy) || 1, m = Math.min(d, 60); joy.dx = dx / d * m / 60; joy.dy = dy / d * m / 60; } } }, {passive: false});
+function endTouch(e) { for (var i = 0; i < e.changedTouches.length; i++) if (e.changedTouches[i].identifier === joy.id) { joy.on = false; joy.dx = joy.dy = 0; } }
+cv.addEventListener('touchend', endTouch); cv.addEventListener('touchcancel', endTouch);
+function bind(id, fn, up) { var el = document.getElementById(id); el.addEventListener('touchstart', function (e) { e.preventDefault(); fn(); }, {passive: false}); el.addEventListener('touchend', function (e) { e.preventDefault(); if (up) up(); }, {passive: false}); el.addEventListener('mousedown', fn); el.addEventListener('mouseup', function () { if (up) up(); }); }
+bind('bA', function () { pendingA = true; });
+bind('bB', function () { press.B = true; }, function () { press.B = false; });
+bind('bP', function () { paused = !paused; say(paused ? 'Paused' : 'Go'); });
+
+/* ---------- update ---------- */
+function shoot() {
+  if (P.cool > 0) return;
+  if (hasGun) { bullets.push({x: P.x, y: P.y, vx: Math.cos(P.dir) * 9, vy: Math.sin(P.dir) * 9, life: 50}); P.cool = 16; }
+  else { P.cool = 22; P.swing = 8; rivals.forEach(function (r) { if (dist(P, r) < 44) { r.hp--; r.x += Math.cos(P.dir) * 14; r.y += Math.sin(P.dir) * 14; } }); police.forEach(function (c) { if (dist(P, c) < 44) { c.hp--; addHeat(Math.max(heat, 2)); } }); }
+}
+function update() {
+  if (paused || ended || dlg) return;
+  var ix = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0) + joy.dx;
+  var iy = (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0) + joy.dy;
+  var m = Math.hypot(ix, iy);
+  if (m > 0.1) { var sp = P.veh ? 3.2 : 1.9; if (m > 1) { ix /= m; iy /= m; } move(P, ix * sp, iy * sp); P.dir = Math.atan2(iy, ix); }
+  if (P.veh) { P.veh.x = P.x; P.veh.y = P.y; P.veh.a = P.dir; }
+  if (P.cool > 0) P.cool--; if (P.swing > 0) P.swing--; if (P.hit > 0) P.hit--;
+  if (pendingA) { pendingA = false;
+    if (P.veh) { P.veh = null; say('Got off the boda'); }
+    else { var near = bodas.filter(function (b) { return dist(P, b) < 40; })[0]; if (near) { P.veh = near; say('On the boda! Ride fast'); } }
+  }
+  if (press.B && !P.veh) shoot();
+  bullets.forEach(function (b) { b.x += b.vx; b.y += b.vy; b.life--; if (blocked(b.x, b.y, 2)) b.life = 0;
+    rivals.forEach(function (r) { if (b.life > 0 && Math.hypot(b.x - r.x, b.y - r.y) < 14) { r.hp--; b.life = 0; } });
+    police.forEach(function (c) { if (b.life > 0 && Math.hypot(b.x - c.x, b.y - c.y) < 14) { c.hp--; b.life = 0; addHeat(Math.max(heat, 2)); } }); });
+  bullets = bullets.filter(function (b) { return b.life > 0; });
+  rivals = rivals.filter(function (r) { return r.hp > 0; });
+  rivals.forEach(function (r) { var a = Math.atan2(P.y - r.y, P.x - r.x); move(r, Math.cos(a) * 1.25, Math.sin(a) * 1.25); if (dist(r, P) < 22) hurt(0.35); });
+  // police
+  var want = heat * 2;
+  if (police.length < want && Math.random() < 0.02) { var a = Math.random() * 6.28, px = P.x + Math.cos(a) * 480, py = P.y + Math.sin(a) * 480; if (!blocked(px, py, 12, true)) police.push({x: px, y: py, r: 11, hp: 2}); }
+  police = police.filter(function (c) { return c.hp > 0; });
+  var nearPolice = false;
+  police.forEach(function (c) { var a = Math.atan2(P.y - c.y, P.x - c.x), d = dist(c, P); if (d < 420) nearPolice = true;
+    var sp = heat >= 3 ? 2.1 : 1.7; move(c, Math.cos(a) * sp, Math.sin(a) * sp, true); if (d < 22) hurt(0.3); });
+  if (heat > 0) { if (!nearPolice) quiet++; else quiet = 0; if (quiet > 420) { heat--; quiet = 0; police = []; say('Heat dropped'); } }
+  walkers.forEach(function (w) { w.x += w.vx; if (w.x < 0 || w.x > W) w.vx = -w.vx; });
+  hp = Math.min(100, hp + 0.01);
+  var ms = MISSIONS[mission]; if (ms && step !== 9) ms.update();
+  if (toastT > 0) toastT--;
+}
+function hurt(n) { hp -= n; flash = 6; if (hp <= 0) { busted(); } }
+function busted() { say('You were caught. You lose some cash.'); cash = Math.floor(cash * 0.7); var m = mission, s = step; reset(); heat = 0; if (m === 3) step = Math.max(1, s === 2 ? 1 : s); else if (MISSIONS[m] && m === 2 && s === 2) step = 2; }
+
+/* ---------- draw ---------- */
+var camX = 0, camY = 0;
+function draw() {
+  camX = Math.max(0, Math.min(W - VW, P.x - VW / 2)); camY = Math.max(0, Math.min(H - VH, P.y - VH / 2));
+  g.setTransform(scale, 0, 0, scale, 0, 0);
+  g.fillStyle = '#7a6a4f'; g.fillRect(0, 0, VW, VH);
+  g.save(); g.translate(-camX, -camY);
+  g.fillStyle = '#3b3b3f'; roads.forEach(function (r) { g.fillRect(r[0], r[1], r[2], r[3]); });
+  g.fillStyle = '#d8c46a';
+  ROADX.forEach(function (x) { for (var y = 0; y < H; y += 60) g.fillRect(x - 2, y, 4, 28); });
+  ROADY.forEach(function (y) { for (var x = 0; x < W; x += 60) g.fillRect(x, y - 2, 28, 4); });
+  g.fillStyle = '#4e6e78'; channel.forEach(function (c) { g.fillRect(c[0], c[1], c[2], c[3]); });
+  buildings.forEach(function (b) { g.fillStyle = b[4]; g.fillRect(b[0], b[1], b[2], b[3]); g.fillStyle = '#0003'; for (var k = 8; k < b[2]; k += 14) g.fillRect(b[0] + k, b[1], 3, b[3]); g.strokeStyle = '#0006'; g.strokeRect(b[0], b[1], b[2], b[3]); });
+  stalls.forEach(function (s) { g.fillStyle = s[4]; g.fillRect(s[0], s[1], s[2], s[3]); });
+  g.font = 'bold 14px sans-serif'; g.fillStyle = '#fff'; g.textAlign = 'center';
+  Object.keys(PLACES).forEach(function (k) { var p = PLACES[k]; g.fillStyle = '#0007'; g.fillRect(p.x - 50, p.y - 22, 100, 18); g.fillStyle = '#fff'; g.fillText(p.name, p.x, p.y - 9); });
+  walkers.forEach(function (w) { g.fillStyle = w.c; g.beginPath(); g.arc(w.x, w.y, 7, 0, 7); g.fill(); });
+  bodas.forEach(function (b) { if (P.veh === b) return; g.save(); g.translate(b.x, b.y); g.fillStyle = '#e8b84a'; g.fillRect(-14, -5, 28, 10); g.fillStyle = '#222'; g.fillRect(-14, -7, 6, 14); g.restore(); });
+  var tg = MISSIONS[mission] && MISSIONS[mission].target ? MISSIONS[mission].target() : null;
+  if (tg) { g.strokeStyle = '#ffd400'; g.lineWidth = 4; g.beginPath(); g.arc(tg.x, tg.y, 36 + Math.sin(Date.now() / 200) * 4, 0, 7); g.stroke(); }
+  rivals.forEach(function (r) { g.fillStyle = '#7a1f1f'; g.beginPath(); g.arc(r.x, r.y, 11, 0, 7); g.fill(); g.fillStyle = '#fff'; g.fi
